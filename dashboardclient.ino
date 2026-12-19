@@ -1,27 +1,14 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
-
 #include "epaper_gray4.h"
 #include "wifi_credentials.h"
+#include "wifi_scanner.h"
 
 static const char* DASHBOARD_URL = "http://192.168.1.90:8010/dashboard";
 static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::HEIGHT / 2;
 
 EPaperGray4 display;
-
-bool connectWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
-  Serial.print("[WiFi] Connecting");
-  while (WiFi.status() != WL_CONNECTED) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.print("\n[WiFi] Connected, IP: ");
-  Serial.println(WiFi.localIP());
-  return true;
-}
+WifiScanner wifiScanner;
 
 // Fetches the 800x480 4bpp gray image (two pixels per byte, high nibble
 // first) and loads it into the display framebuffer.
@@ -93,7 +80,7 @@ void setup() {
     while (true) delay(1000);
   }
 
-  connectWiFi();
+  wifiScanner.connect(WIFI_CREDENTIALS, sizeof(WIFI_CREDENTIALS) / sizeof(WIFI_CREDENTIALS[0]));
 
   Serial.println("[E1001 Gray4] Fetching image...");
   if (fetchAndLoadImage()) {
