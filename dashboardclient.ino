@@ -1,6 +1,9 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <WiFiManager.h>
+#include <Adafruit_GFX.h>
+#include <Fonts/FreeMonoBold12pt7b.h>
+#include <Fonts/FreeMonoBold18pt7b.h>
 #include <esp_sleep.h>
 #include "epaper_gray4.h"
 
@@ -11,9 +14,33 @@ static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::
 EPaperGray4 display;
 WiFiManager wifiManager;
 
+void drawCenteredText(Adafruit_GFX& g, const char* text, int16_t y, const GFXfont* font) {
+  g.setFont(font);
+  int16_t x1, y1;
+  uint16_t w, h;
+  g.getTextBounds(text, 0, 0, &x1, &y1, &w, &h);
+  g.setCursor((EPaperGray4::WIDTH - w) / 2 - x1, y);
+  g.print(text);
+}
+
+void showPortalMessage() {
+  Serial.println("[E1001 Gray4] Showing WiFi portal message on display");
+  display.fill(EPaperGray4::WHITE);
+
+  EPaperTextCanvas canvas(display);
+  canvas.setTextColor(0); // black
+  canvas.setTextWrap(false);
+  drawCenteredText(canvas, "Please connect to wifi network:", 190, &FreeMonoBold12pt7b);
+  drawCenteredText(canvas, PORTAL_AP_NAME, 250, &FreeMonoBold18pt7b);
+
+  display.render();
+  display.sleep();
+}
+
 void onPortalStart(WiFiManager* wm) {
   Serial.printf("[WiFi] Config portal started: connect to WiFi '%s' and open http://192.168.4.1\n",
                 wm->getConfigPortalSSID().c_str());
+  showPortalMessage();
 }
 
 bool connectWiFi() {

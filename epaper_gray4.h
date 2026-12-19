@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <SPI.h>
+#include <Adafruit_GFX.h>
 
 // 4-level grayscale driver for the reTerminal E1001 (GDEY075T7, UC8179).
 class EPaperGray4 {
@@ -41,4 +42,20 @@ private:
   void initGrayMode();
   void uploadFrame();
   void refresh();
+};
+
+// Adafruit_GFX drawing surface backed by an EPaperGray4 framebuffer
+// (color 0 = black, any nonzero color = white).
+class EPaperTextCanvas : public Adafruit_GFX {
+public:
+  explicit EPaperTextCanvas(EPaperGray4& display)
+      : Adafruit_GFX(EPaperGray4::WIDTH, EPaperGray4::HEIGHT), _display(display) {}
+
+  void drawPixel(int16_t x, int16_t y, uint16_t color) override {
+    if (x < 0 || x >= width() || y < 0 || y >= height()) return;
+    _display.setPixel(x, y, color ? EPaperGray4::WHITE : EPaperGray4::BLACK);
+  }
+
+private:
+  EPaperGray4& _display;
 };
