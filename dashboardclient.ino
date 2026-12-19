@@ -7,8 +7,14 @@
 #include <esp_sleep.h>
 #include "epaper_gray4.h"
 
-static const char* DASHBOARD_URL = "http://192.168.1.90:8010/dashboard";
+// Supported locations: clapton, palmersgreen, berkhamsted
+static const char* DASHBOARD_LOCATION = "clapton";
+static const char* DASHBOARD_SERVER = "http://192.168.1.90:8010";
+static const char* WEATHER_PATH = "/dashboard/weather";
+static const char* TRANSPORT_PATH = "/dashboard";
 static const char* PORTAL_AP_NAME = "DashboardClient";
+// Green button on the reTerminal E1001 (active low, RTC-capable GPIO)
+static const int GREEN_BUTTON_PIN = 3;
 static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::HEIGHT / 2;
 
 EPaperGray4 display;
@@ -33,7 +39,9 @@ void showPortalMessage() {
   drawCenteredText(canvas, "Please connect to wifi network:", 190, &FreeMonoBold12pt7b);
   drawCenteredText(canvas, PORTAL_AP_NAME, 250, &FreeMonoBold18pt7b);
 
+  unsigned long render_start = millis();
   display.render();
+  Serial.printf("[E1001 Gray4] Portal message rendered in %lu ms\n", millis() - render_start);
   display.sleep();
 }
 
@@ -62,20 +70,29 @@ bool connectWiFi() {
 
 // Fetches the 800x480 4bpp gray image (two pixels per byte, high nibble
 // first) and loads it into the display framebuffer.
-bool fetchAndLoadImage() {
+bool fetchAndLoadImage(const char* path) {
+  char url[160];
+  snprintf(url, sizeof(url), "%s%s?location=%s", DASHBOARD_SERVER, path, DASHBOARD_LOCATION);
+  Serial.printf("[HTTP] GET %s\n", url);
+  unsigned long request_start = millis();
+
   HTTPClient http;
-  if (!http.begin(DASHBOARD_URL)) {
+  if (!http.begin(url)) {
     Serial.println("[HTTP] begin failed");
     return false;
   }
   http.addHeader("Accept", "application/octet-stream");
 
   int code = http.GET();
+  unsigned long get_ms = millis() - request_start;
   if (code != HTTP_CODE_OK) {
-    Serial.printf("[HTTP] GET failed: %d\n", code);
+    Serial.printf("[HTTP] GET failed: %d (%s) after %lu ms WiFi.status=%d IP=%s RSSI=%d\n",
+                  code, HTTPClient::errorToString(code).c_str(), get_ms, WiFi.status(),
+                  WiFi.localIP().toString().c_str(), WiFi.RSSI());
     http.end();
     return false;
   }
+  Serial.printf("[HTTP] GET response %d in %lu ms\n", code, get_ms);
 
   int size = http.getSize();
   if (size >= 0 && uint32_t(size) != IMAGE_BYTES) {
@@ -111,13 +128,23 @@ bool fetchAndLoadImage() {
     }
   }
   http.end();
+  unsigned long total_ms = millis() - request_start;
 
   if (bytesRead != IMAGE_BYTES) {
-    Serial.printf("[HTTP] Short read: %u/%u bytes\n", bytesRead, IMAGE_BYTES);
+    Serial.printf("[HTTP] Short read: %u/%u bytes in %lu ms\n", bytesRead, IMAGE_BYTES, total_ms);
     return false;
   }
-  Serial.printf("[HTTP] Loaded %u bytes\n", bytesRead);
+  Serial.printf("[HTTP] Loaded %u bytes in %lu ms\n", bytesRead, total_ms);
   return true;
+}
+
+void enterDeepSleep() {
+  Serial.println("[E1001 Gray4] Deep sleeping for 60s...");
+  Serial.flush();
+  pinMode(GREEN_BUTTON_PIN, INPUT_PULLUP);
+  esp_sleep_enable_timer_wakeup(60ULL * 1000000ULL);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)GREEN_BUTTON_PIN, 0);
+  esp_deep_sleep_start();
 }
 
 void setup() {
@@ -130,22 +157,31 @@ void setup() {
     while (true) delay(1000);
   }
 
-  connectWiFi();
+  if (!connectWiFi()) {
+    Serial.println("[WiFi] Not connected - skipping fetch");
+    enterDeepSleep();
+  }
+  Serial.printf("[WiFi] status=%d IP=%s RSSI=%d\n",
+                WiFi.status(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
 
-  Serial.println("[E1001 Gray4] Fetching image...");
-  if (fetchAndLoadImage()) {
+  // Green button wake -> transport dashboard; timer wake/boot -> weather dashboard
+  esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
+  bool button_wake = (wake_cause == ESP_SLEEP_WAKEUP_EXT0);
+  const char* dashboard_path = button_wake ? TRANSPORT_PATH : WEATHER_PATH;
+  Serial.printf("[E1001 Gray4] Wake cause %d, fetching %s\n", (int)wake_cause, dashboard_path);
+
+  if (fetchAndLoadImage(dashboard_path)) {
     Serial.println("[E1001 Gray4] Rendering...");
+    unsigned long render_start = millis();
     display.render();
+    Serial.printf("[E1001 Gray4] Rendered in %lu ms\n", millis() - render_start);
     display.sleep();
     Serial.println("[E1001 Gray4] Done.");
   } else {
     Serial.println("[E1001 Gray4] Failed to fetch image");
   }
 
-  Serial.println("[E1001 Gray4] Deep sleeping for 60s...");
-  Serial.flush();
-  esp_sleep_enable_timer_wakeup(60ULL * 1000000ULL);
-  esp_deep_sleep_start();
+  enterDeepSleep();
 }
 
 void loop() {}
