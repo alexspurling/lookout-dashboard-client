@@ -13,7 +13,7 @@
 // Supported locations, cycled by the left/right buttons
 static const char* LOCATIONS[] = {"clapton", "palmersgreen", "berkhamsted"};
 static const int LOCATION_COUNT = sizeof(LOCATIONS) / sizeof(LOCATIONS[0]);
-static const char* DASHBOARD_SERVER = "http://192.168.1.90:8010";
+static const char* DASHBOARD_SERVER = "https://lookout.bytepath.co.uk";
 static const char* WEATHER_PATH = "/dashboard/weather";
 static const char* TRANSPORT_PATH = "/dashboard";
 static const char* PORTAL_AP_NAME = "DashboardClient";
@@ -113,6 +113,7 @@ bool fetchAndLoadImage(const char* path, const char* location) {
     Serial.println("[HTTP] begin failed");
     return false;
   }
+  http.setInsecure(); // skip TLS certificate validation for faster requests
   http.addHeader("Accept", "application/octet-stream");
 
   int code = http.GET();
