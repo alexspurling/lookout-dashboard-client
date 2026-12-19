@@ -11,6 +11,9 @@ static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::
 EPaperGray4 display;
 WifiScanner wifiScanner;
 
+// Persists across deep sleep; -1 means no cached network yet.
+RTC_DATA_ATTR int lastWifiIndex = -1;
+
 // Fetches the 800x480 4bpp gray image (two pixels per byte, high nibble
 // first) and loads it into the display framebuffer.
 bool fetchAndLoadImage() {
@@ -81,7 +84,26 @@ void setup() {
     while (true) delay(1000);
   }
 
-  wifiScanner.connect(WIFI_CREDENTIALS, sizeof(WIFI_CREDENTIALS) / sizeof(WIFI_CREDENTIALS[0]));
+  const int wifiCount = sizeof(WIFI_CREDENTIALS) / sizeof(WIFI_CREDENTIALS[0]);
+  if (lastWifiIndex >= 0 && lastWifiIndex < wifiCount) {
+    Serial.printf("[WiFi] Saved network index %d (%s), skipping scan\n",
+                  lastWifiIndex, WIFI_CREDENTIALS[lastWifiIndex].ssid);
+  } else {
+    Serial.println("[WiFi] No saved network index, scanning");
+    lastWifiIndex = -1;
+  }
+
+  int wifiIndex = wifiScanner.connect(WIFI_CREDENTIALS, wifiCount, 15000, lastWifiIndex);
+  if (wifiIndex >= 0) {
+    if (wifiIndex == lastWifiIndex) {
+      Serial.printf("[WiFi] Connected using saved network index %d\n", wifiIndex);
+    } else {
+      Serial.printf("[WiFi] Connected using new network index %d (saving for next wake)\n", wifiIndex);
+      lastWifiIndex = wifiIndex;
+    }
+  } else {
+    Serial.println("[WiFi] Could not connect to any configured network");
+  }
 
   Serial.println("[E1001 Gray4] Fetching image...");
   if (fetchAndLoadImage()) {

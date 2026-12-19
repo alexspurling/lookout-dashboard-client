@@ -24,13 +24,17 @@ bool WifiScanner::tryConnect(const WiFiCredential& cred, unsigned long timeoutMs
   return false;
 }
 
-bool WifiScanner::connect(const WiFiCredential* credentials, size_t count, unsigned long timeoutMs)
+int WifiScanner::connect(const WiFiCredential* credentials, size_t count, unsigned long timeoutMs, int preferred)
 {
-  if (!credentials || count == 0) return false;
+  if (!credentials || count == 0) return -1;
 
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
   delay(100);
+
+  if (preferred >= 0 && preferred < int(count)) {
+    if (tryConnect(credentials[preferred], timeoutMs)) return preferred;
+  }
 
   unsigned long scanStart = millis();
   int found = WiFi.scanNetworks();
@@ -68,9 +72,10 @@ bool WifiScanner::connect(const WiFiCredential* credentials, size_t count, unsig
   WiFi.scanDelete();
 
   for (int i = 0; i < candidateCount; i++) {
-    if (tryConnect(credentials[candidates[i]], timeoutMs)) return true;
+    if (candidates[i] == preferred) continue;
+    if (tryConnect(credentials[candidates[i]], timeoutMs)) return candidates[i];
   }
 
   Serial.println("[WiFi] Failed to connect to any configured network");
-  return false;
+  return -1;
 }
