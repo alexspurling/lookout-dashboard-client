@@ -5,6 +5,7 @@
 #include <Fonts/FreeMonoBold12pt7b.h>
 #include <Fonts/FreeMonoBold18pt7b.h>
 #include <esp_sleep.h>
+#include <time.h>
 #include "epaper_gray4.h"
 
 // Supported locations: clapton, palmersgreen, berkhamsted
@@ -19,6 +20,11 @@ static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::
 
 EPaperGray4 display;
 WiFiManager wifiManager;
+
+// Persisted across deep sleep: transport mode stays active for 10 minutes
+// after the last green button press; otherwise weather mode is used.
+RTC_DATA_ATTR bool transport_mode = false;
+RTC_DATA_ATTR time_t transport_deadline = 0;
 
 void drawCenteredText(Adafruit_GFX& g, const char* text, int16_t y, const GFXfont* font) {
   g.setFont(font);
@@ -138,13 +144,44 @@ bool fetchAndLoadImage(const char* path) {
   return true;
 }
 
-void enterDeepSleep() {
-  Serial.println("[E1001 Gray4] Deep sleeping for 60s...");
+bool ensureTimeSynced() {
+  if (time(nullptr) > 1700000000) {
+    return true;
+  }
+  Serial.println("[Time] Syncing via NTP...");
+  unsigned long start = millis();
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  while (time(nullptr) < 1700000000 && millis() - start < 10000) {
+    delay(100);
+  }
+  time_t now = time(nullptr);
+  bool ok = now > 1700000000;
+  Serial.printf("[Time] NTP sync %s in %lu ms, epoch=%lld\n",
+                ok ? "ok" : "failed", millis() - start, (long long)now);
+  return ok;
+}
+
+void deepSleepFor(uint64_t seconds) {
+  if (seconds == 0) seconds = 1;
+  Serial.printf("[E1001 Gray4] Deep sleeping for %llu s...\n",
+                (unsigned long long)seconds);
   Serial.flush();
   pinMode(GREEN_BUTTON_PIN, INPUT_PULLUP);
-  esp_sleep_enable_timer_wakeup(60ULL * 1000000ULL);
+  esp_sleep_enable_timer_wakeup(seconds * 1000000ULL);
   esp_sleep_enable_ext0_wakeup((gpio_num_t)GREEN_BUTTON_PIN, 0);
   esp_deep_sleep_start();
+}
+
+void sleepUntilNextHour() {
+  if (!ensureTimeSynced()) {
+    Serial.println("[Time] No valid time, sleeping 60s");
+    deepSleepFor(60);
+    return;
+  }
+  time_t now = time(nullptr);
+  uint64_t seconds = 3600 - (uint64_t)(now % 3600);
+  Serial.printf("[Time] Sleeping until next hour: %llu s\n", (unsigned long long)seconds);
+  deepSleepFor(seconds);
 }
 
 void setup() {
@@ -159,15 +196,35 @@ void setup() {
 
   if (!connectWiFi()) {
     Serial.println("[WiFi] Not connected - skipping fetch");
-    enterDeepSleep();
+    deepSleepFor(60);
   }
   Serial.printf("[WiFi] status=%d IP=%s RSSI=%d\n",
                 WiFi.status(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
 
-  // Green button wake -> transport dashboard; timer wake/boot -> weather dashboard
   esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
-  bool button_wake = (wake_cause == ESP_SLEEP_WAKEUP_EXT0);
-  const char* dashboard_path = button_wake ? TRANSPORT_PATH : WEATHER_PATH;
+  if (wake_cause == ESP_SLEEP_WAKEUP_EXT0) {
+    ensureTimeSynced();
+    transport_mode = true;
+    transport_deadline = time(nullptr) + 600;
+    Serial.printf("[Mode] Green button press -> transport mode until epoch %lld\n",
+                  (long long)transport_deadline);
+  } else if (transport_mode && wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
+    ensureTimeSynced();
+    time_t now_epoch = time(nullptr);
+    if (now_epoch >= transport_deadline) {
+      transport_mode = false;
+      Serial.println("[Mode] Transport mode expired -> weather mode");
+    } else {
+      Serial.printf("[Mode] Transport mode active (%ld s remaining)\n",
+                    (long)(transport_deadline - now_epoch));
+    }
+  } else {
+    transport_mode = false;
+    transport_deadline = 0;
+    Serial.println("[Mode] Fresh start -> weather mode");
+  }
+
+  const char* dashboard_path = transport_mode ? TRANSPORT_PATH : WEATHER_PATH;
   Serial.printf("[E1001 Gray4] Wake cause %d, fetching %s\n", (int)wake_cause, dashboard_path);
 
   if (fetchAndLoadImage(dashboard_path)) {
@@ -181,7 +238,19 @@ void setup() {
     Serial.println("[E1001 Gray4] Failed to fetch image");
   }
 
-  enterDeepSleep();
+  if (transport_mode) {
+    time_t now_epoch = time(nullptr);
+    long remaining = (long)(transport_deadline - now_epoch);
+    if (remaining > 0) {
+      uint64_t sleep_seconds = remaining < 60 ? (uint64_t)remaining : 60ULL;
+      deepSleepFor(sleep_seconds);
+    } else {
+      Serial.println("[Mode] Transport deadline reached during render -> weather mode");
+      sleepUntilNextHour();
+    }
+  } else {
+    sleepUntilNextHour();
+  }
 }
 
 void loop() {}
