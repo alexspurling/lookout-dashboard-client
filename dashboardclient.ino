@@ -8,6 +8,8 @@
 #include <esp_sleep.h>
 #include <time.h>
 #include <Preferences.h>
+#include <Wire.h>
+#include <SensirionI2cSht4x.h>
 #include "epaper_gray4.h"
 
 // Supported locations, cycled by the left/right buttons
@@ -22,6 +24,10 @@ static const char* PORTAL_AP_NAME = "DashboardClient";
 static const int GREEN_BUTTON_PIN = 3;
 static const int RIGHT_BUTTON_PIN = 4;
 static const int LEFT_BUTTON_PIN = 5;
+static const int BATTERY_ADC_PIN = 1;
+static const int BATTERY_ENABLE_PIN = 21;
+static const int I2C_SDA_PIN = 19;
+static const int I2C_SCL_PIN = 20;
 static const uint16_t PARTIAL_BOX_WIDTH = 100;
 static const uint16_t PARTIAL_BOX_HEIGHT = 30;
 static const uint16_t PARTIAL_BOX_X = (EPaperGray4::WIDTH - PARTIAL_BOX_WIDTH) / 2;
@@ -30,6 +36,15 @@ static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::
 
 EPaperGray4 display;
 WiFiManager wifiManager;
+SensirionI2cSht4x sht4x;
+
+struct SensorReadings {
+  float battery_percent;
+  float temperature_c;
+  float humidity_pct;
+  bool environment_valid;
+};
+SensorReadings readings = {0.0f, 0.0f, 0.0f, false};
 
 // Persisted across deep sleep: transport mode stays active for 10 minutes
 // after the last green button press; otherwise weather mode is used.
@@ -102,9 +117,62 @@ void saveLocationIndex(int index) {
   prefs.end();
 }
 
+void disconnectWiFi() {
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_OFF);
+  Serial.println("[WiFi] Disconnected");
+}
+
+void initSensors() {
+  pinMode(BATTERY_ENABLE_PIN, OUTPUT);
+  digitalWrite(BATTERY_ENABLE_PIN, LOW);
+  analogReadResolution(12);
+  analogSetPinAttenuation(BATTERY_ADC_PIN, ADC_11db);
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+  sht4x.begin(Wire, 0x44);
+}
+
+void readSensors() {
+  // Battery voltage via ADC with divider enable pin.
+  digitalWrite(BATTERY_ENABLE_PIN, HIGH);
+  delay(10);
+  analogRead(BATTERY_ADC_PIN); // initialise ADC before analogReadMilliVolts
+  int32_t adc = 0;
+  for (int i = 0; i < 8; i++) {
+    adc += analogReadMilliVolts(BATTERY_ADC_PIN);
+  }
+  digitalWrite(BATTERY_ENABLE_PIN, LOW);
+
+  float voltage = (adc / 8.0f) * 2.0f / 1000.0f;
+  float level = 100.0f * (voltage - 3.0f) / (4.2f - 3.0f);
+  if (level < 0.0f) level = 0.0f;
+  if (level > 100.0f) level = 100.0f;
+  readings.battery_percent = level;
+
+  float temp = 0.0f;
+  float hum = 0.0f;
+  int16_t error = sht4x.measureHighPrecision(temp, hum);
+  if (error == 0) {
+    readings.temperature_c = temp;
+    readings.humidity_pct = hum;
+    readings.environment_valid = true;
+  } else {
+    readings.environment_valid = false;
+    Serial.printf("[Sensors] SHT4x error: %d\n", error);
+  }
+
+  Serial.printf("[Sensors] battery=%.1f%% (%.2fV) temp=%.1fC humidity=%.1f%%\n",
+                readings.battery_percent, voltage, readings.temperature_c, readings.humidity_pct);
+}
+
 bool fetchAndLoadImage(const char* path, const char* location) {
-  char url[160];
-  snprintf(url, sizeof(url), "%s%s?location=%s", DASHBOARD_SERVER, path, location);
+  char url[192];
+  int n = snprintf(url, sizeof(url), "%s%s?location=%s&battery=%.1f",
+                   DASHBOARD_SERVER, path, location, readings.battery_percent);
+  if (readings.environment_valid && n > 0 && n < (int)sizeof(url)) {
+    snprintf(url + n, sizeof(url) - n, "&temp=%.1f&humidity=%.1f",
+             readings.temperature_c, readings.humidity_pct);
+  }
   Serial.printf("[HTTP] GET %s\n", url);
   unsigned long request_start = millis();
 
@@ -226,6 +294,9 @@ void setup() {
     while (true) delay(1000);
   }
 
+  initSensors();
+  readSensors();
+
   esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
   uint64_t wake_pins = (wake_cause == ESP_SLEEP_WAKEUP_EXT1) ? esp_sleep_get_ext1_wakeup_status() : 0;
   bool green_wake = (wake_pins & (1ULL << GREEN_BUTTON_PIN)) != 0;
@@ -308,6 +379,9 @@ void setup() {
                 (int)wake_cause, dashboard_path, LOCATIONS[location_index]);
 
   if (fetchAndLoadImage(dashboard_path, LOCATIONS[location_index])) {
+    // Sync time while WiFi is still up so the sleep-until-next-hour calculation works.
+    ensureTimeSynced();
+    disconnectWiFi();
     Serial.println("[E1001 Gray4] Rendering...");
     unsigned long render_start = millis();
     display.render();
@@ -315,6 +389,7 @@ void setup() {
     display.sleep();
     Serial.println("[E1001 Gray4] Done.");
   } else {
+    disconnectWiFi();
     Serial.println("[E1001 Gray4] Failed to fetch image");
   }
 
