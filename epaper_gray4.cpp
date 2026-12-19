@@ -152,6 +152,58 @@ void EPaperGray4::render()
   refresh();
 }
 
+void EPaperGray4::renderPartialRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h)
+{
+  if (!_buf) return;
+  if (x >= WIDTH || y >= HEIGHT || w == 0 || h == 0) return;
+
+  // Align the partial window to byte boundaries and clip to the panel.
+  uint16_t x0 = x & ~0x0007;
+  uint16_t xe = (x + w - 1) | 0x0007;
+  uint16_t ye = y + h - 1;
+  if (xe >= WIDTH) xe = WIDTH - 1;
+  if (ye >= HEIGHT) ye = HEIGHT - 1;
+
+  // Partial mode window setup (UC8179). Keep the CDI value from
+  // initGrayMode (0x10 0x07); 0xA9 flips the drive polarity.
+  writeCommand(0x91); // partial in
+  writeCommand(0x90); // partial window
+  writeData(x0 >> 8); writeData(x0 & 0xFF);
+  writeData(xe >> 8); writeData(xe & 0xFF);
+  writeData(y >> 8);  writeData(y & 0xFF);
+  writeData(ye >> 8); writeData(ye & 0xFF);
+  writeData(0x01);
+
+  // Upload the two gray bit-planes for the window from the framebuffer.
+  const uint32_t bytesPerRow = WIDTH / 4;
+  for (uint8_t plane = 0; plane < 2; plane++) {
+    writeCommand(plane == 0 ? 0x10 : 0x13);
+    hspi.beginTransaction(spiSet);
+    digitalWrite(EPD_CS_PIN, LOW);
+    for (uint16_t row = y; row <= ye; row++) {
+      const uint8_t* rp = _buf + uint32_t(row) * bytesPerRow;
+      for (uint16_t col8 = x0 / 8; col8 <= xe / 8; col8++) {
+        uint8_t out = 0;
+        for (uint8_t bit = 0; bit < 8; bit++) {
+          uint16_t px = col8 * 8 + bit;
+          uint32_t idx = px / 4;
+          uint8_t shift = (3 - (px & 3)) * 2;
+          uint8_t gray = 3 - ((rp[idx] >> shift) & 0x03); // INVERT
+          if (gray & (1 << plane)) out |= (0x80 >> bit);
+        }
+        hspi.transfer(out);
+      }
+    }
+    digitalWrite(EPD_CS_PIN, HIGH);
+    hspi.endTransaction();
+  }
+
+  writeCommand(0x12); // display refresh
+  delay(100);
+  checkBusy();
+  writeCommand(0x92); // partial out
+}
+
 void EPaperGray4::sleep()
 {
   writeCommand(0x02); // Power OFF

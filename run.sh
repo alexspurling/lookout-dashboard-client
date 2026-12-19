@@ -9,8 +9,9 @@ PORT="${PORT:-/dev/ttyUSB0}"
 BAUD="${BAUD:-115200}"
 FQBN="esp32:esp32:XIAO_ESP32S3"
 BOARD_OPTIONS="CDCOnBoot=cdc" # USB CDC On Boot: Disabled -> Serial is UART0 (CH340)
-SKETCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BUILD_DIR="$SKETCH_DIR/build"
+# Same default build directory arduino-cli uses for this sketch
+# (~/.cache/arduino/sketches/<uppercase md5 of absolute sketch path>).
+BUILD_DIR="$HOME/.cache/arduino/sketches/$(printf '%s' "$PWD" | md5sum | awk '{print toupper($1)}')"
 BUILD_BIN="$BUILD_DIR/dashboardclient.ino.bin"
 
 if ! command -v arduino-cli >/dev/null 2>&1; then
@@ -43,7 +44,7 @@ fi
 needs_compile=false
 if [ ! -f "$BUILD_BIN" ]; then
   needs_compile=true
-elif [ -n "$(find "$SKETCH_DIR" -maxdepth 1 -type f \
+elif [ -n "$(find . -maxdepth 1 -type f \
     \( -name '*.ino' -o -name '*.h' -o -name '*.cpp' -o -name '*.c' \) \
     -newer "$BUILD_BIN" -print -quit)" ]; then
   needs_compile=true
@@ -51,13 +52,11 @@ fi
 
 if [ "$needs_compile" = true ]; then
   echo "Compiling..."
-  arduino-cli compile --fqbn "$FQBN" --board-options "$BOARD_OPTIONS" \
-    --build-path "$BUILD_DIR" "$SKETCH_DIR"
+  arduino-cli compile --fqbn "$FQBN" --board-options "$BOARD_OPTIONS"
 else
   echo "Build is up to date; skipping compile."
 fi
 
-arduino-cli upload -p "$PORT" --fqbn "$FQBN" --board-options "$BOARD_OPTIONS" \
-  --input-dir "$BUILD_DIR" "$SKETCH_DIR"
+arduino-cli upload -p "$PORT" --fqbn "$FQBN" --board-options "$BOARD_OPTIONS"
 
 exec arduino-cli monitor -p "$PORT" --no-color -c baudrate="$BAUD"

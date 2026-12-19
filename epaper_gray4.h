@@ -27,6 +27,12 @@ public:
   // Uploads the framebuffer as two bit-planes and refreshes the panel.
   void render();
 
+  // Partial refresh of a rectangular area using the UC8179 partial window
+  // feature, uploading the current framebuffer contents for that region.
+  // Requires begin() to have been called; leaves the panel initialized for a
+  // subsequent full render().
+  void renderPartialRect(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
+
   // Powers the panel off and enters deep sleep.
   void sleep();
 

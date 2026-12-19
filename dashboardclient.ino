@@ -4,6 +4,7 @@
 #include <Adafruit_GFX.h>
 #include <Fonts/FreeMonoBold12pt7b.h>
 #include <Fonts/FreeMonoBold18pt7b.h>
+#include <Fonts/FreeSansBold9pt7b.h>
 #include <esp_sleep.h>
 #include <time.h>
 #include <Preferences.h>
@@ -21,6 +22,10 @@ static const char* PORTAL_AP_NAME = "DashboardClient";
 static const int GREEN_BUTTON_PIN = 3;
 static const int RIGHT_BUTTON_PIN = 4;
 static const int LEFT_BUTTON_PIN = 5;
+static const uint16_t PARTIAL_BOX_WIDTH = 100;
+static const uint16_t PARTIAL_BOX_HEIGHT = 30;
+static const uint16_t PARTIAL_BOX_X = (EPaperGray4::WIDTH - PARTIAL_BOX_WIDTH) / 2;
+static const uint16_t PARTIAL_BOX_Y = (EPaperGray4::HEIGHT - PARTIAL_BOX_HEIGHT) / 2;
 static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::HEIGHT / 2;
 
 EPaperGray4 display;
@@ -203,7 +208,9 @@ void sleepUntilNextHour() {
     return;
   }
   time_t now = time(nullptr);
-  uint64_t seconds = 3600 - (uint64_t)(now % 3600);
+  // Add 20s so the wake-up lands safely after the hour boundary rather than
+  // just before it due to timer/NTP drift.
+  uint64_t seconds = 3600 - (uint64_t)(now % 3600) + 20;
   Serial.printf("[Time] Sleeping until next hour: %llu s\n", (unsigned long long)seconds);
   deepSleepFor(seconds);
 }
@@ -218,18 +225,40 @@ void setup() {
     while (true) delay(1000);
   }
 
+  esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
+  uint64_t wake_pins = (wake_cause == ESP_SLEEP_WAKEUP_EXT1) ? esp_sleep_get_ext1_wakeup_status() : 0;
+  bool green_wake = (wake_pins & (1ULL << GREEN_BUTTON_PIN)) != 0;
+  bool left_wake = (wake_pins & (1ULL << LEFT_BUTTON_PIN)) != 0;
+  bool right_wake = (wake_pins & (1ULL << RIGHT_BUTTON_PIN)) != 0;
+
+  // Immediate visual feedback for button wakes, before WiFi.
+  if (left_wake || right_wake || green_wake) {
+    Serial.println("[E1001 Gray4] Button wake: partial Loading... box before WiFi");
+    EPaperTextCanvas canvas(display);
+    canvas.setTextColor(0); // black
+    canvas.setTextWrap(false);
+    canvas.setFont(&FreeSansBold9pt7b);
+    const char* msg = "Loading...";
+    int16_t bx, by;
+    uint16_t bw, bh;
+    canvas.getTextBounds(msg, 0, 0, &bx, &by, &bw, &bh);
+    int16_t tx = PARTIAL_BOX_X + (PARTIAL_BOX_WIDTH - bw) / 2 - bx;
+    int16_t ty = PARTIAL_BOX_Y + (PARTIAL_BOX_HEIGHT - bh) / 2 - by;
+    canvas.setCursor(tx, ty);
+    canvas.print(msg);
+
+    unsigned long partial_start = millis();
+    display.renderPartialRect(PARTIAL_BOX_X, PARTIAL_BOX_Y,
+                              PARTIAL_BOX_WIDTH, PARTIAL_BOX_HEIGHT);
+    Serial.printf("[E1001 Gray4] Partial Loading... box rendered in %lu ms\n", millis() - partial_start);
+  }
+
   if (!connectWiFi()) {
     Serial.println("[WiFi] Not connected - skipping fetch");
     deepSleepFor(60);
   }
   Serial.printf("[WiFi] status=%d IP=%s RSSI=%d\n",
                 WiFi.status(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
-
-  esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
-  uint64_t wake_pins = (wake_cause == ESP_SLEEP_WAKEUP_EXT1) ? esp_sleep_get_ext1_wakeup_status() : 0;
-  bool green_wake = (wake_pins & (1ULL << GREEN_BUTTON_PIN)) != 0;
-  bool left_wake = (wake_pins & (1ULL << LEFT_BUTTON_PIN)) != 0;
-  bool right_wake = (wake_pins & (1ULL << RIGHT_BUTTON_PIN)) != 0;
 
   int location_index = loadLocationIndex();
 
