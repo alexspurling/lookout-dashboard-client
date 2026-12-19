@@ -1,5 +1,6 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <esp_sleep.h>
 #include "epaper_gray4.h"
 #include "wifi_credentials.h"
 #include "wifi_scanner.h"
@@ -91,11 +92,11 @@ void setup() {
   } else {
     Serial.println("[E1001 Gray4] Failed to fetch image");
   }
+
+  Serial.println("[E1001 Gray4] Deep sleeping for 60s...");
+  Serial.flush();
+  esp_sleep_enable_timer_wakeup(60ULL * 1000000ULL);
+  esp_deep_sleep_start();
 }
 
-void loop() {
-  static uint32_t loops = 0;
-  loops++;
-  Serial.printf("Loop %lu\n", loops);
-  delay(1000);
-}
+void loop() {}
