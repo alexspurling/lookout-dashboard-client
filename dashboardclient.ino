@@ -6,16 +6,21 @@
 #include <Fonts/FreeMonoBold18pt7b.h>
 #include <esp_sleep.h>
 #include <time.h>
+#include <Preferences.h>
 #include "epaper_gray4.h"
 
-// Supported locations: clapton, palmersgreen, berkhamsted
-static const char* DASHBOARD_LOCATION = "clapton";
+// Supported locations, cycled by the left/right buttons
+static const char* LOCATIONS[] = {"clapton", "palmersgreen", "berkhamsted"};
+static const int LOCATION_COUNT = sizeof(LOCATIONS) / sizeof(LOCATIONS[0]);
 static const char* DASHBOARD_SERVER = "http://192.168.1.90:8010";
 static const char* WEATHER_PATH = "/dashboard/weather";
 static const char* TRANSPORT_PATH = "/dashboard";
 static const char* PORTAL_AP_NAME = "DashboardClient";
-// Green button on the reTerminal E1001 (active low, RTC-capable GPIO)
+// reTerminal E1001 buttons (all active low, RTC-capable GPIOs):
+// GPIO3 = green/refresh button, GPIO4 = right white button, GPIO5 = left white button
 static const int GREEN_BUTTON_PIN = 3;
+static const int RIGHT_BUTTON_PIN = 4;
+static const int LEFT_BUTTON_PIN = 5;
 static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::HEIGHT / 2;
 
 EPaperGray4 display;
@@ -76,9 +81,25 @@ bool connectWiFi() {
 
 // Fetches the 800x480 4bpp gray image (two pixels per byte, high nibble
 // first) and loads it into the display framebuffer.
-bool fetchAndLoadImage(const char* path) {
+int loadLocationIndex() {
+  Preferences prefs;
+  prefs.begin("dashboard", true);
+  int index = prefs.getInt("location", 0);
+  prefs.end();
+  if (index < 0 || index >= LOCATION_COUNT) index = 0;
+  return index;
+}
+
+void saveLocationIndex(int index) {
+  Preferences prefs;
+  prefs.begin("dashboard", false);
+  prefs.putInt("location", index);
+  prefs.end();
+}
+
+bool fetchAndLoadImage(const char* path, const char* location) {
   char url[160];
-  snprintf(url, sizeof(url), "%s%s?location=%s", DASHBOARD_SERVER, path, DASHBOARD_LOCATION);
+  snprintf(url, sizeof(url), "%s%s?location=%s", DASHBOARD_SERVER, path, location);
   Serial.printf("[HTTP] GET %s\n", url);
   unsigned long request_start = millis();
 
@@ -167,8 +188,11 @@ void deepSleepFor(uint64_t seconds) {
                 (unsigned long long)seconds);
   Serial.flush();
   pinMode(GREEN_BUTTON_PIN, INPUT_PULLUP);
+  pinMode(RIGHT_BUTTON_PIN, INPUT_PULLUP);
+  pinMode(LEFT_BUTTON_PIN, INPUT_PULLUP);
   esp_sleep_enable_timer_wakeup(seconds * 1000000ULL);
-  esp_sleep_enable_ext0_wakeup((gpio_num_t)GREEN_BUTTON_PIN, 0);
+  uint64_t button_mask = (1ULL << GREEN_BUTTON_PIN) | (1ULL << RIGHT_BUTTON_PIN) | (1ULL << LEFT_BUTTON_PIN);
+  esp_sleep_enable_ext1_wakeup(button_mask, ESP_EXT1_WAKEUP_ANY_LOW);
   esp_deep_sleep_start();
 }
 
@@ -202,13 +226,38 @@ void setup() {
                 WiFi.status(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
 
   esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
-  if (wake_cause == ESP_SLEEP_WAKEUP_EXT0) {
+  uint64_t wake_pins = (wake_cause == ESP_SLEEP_WAKEUP_EXT1) ? esp_sleep_get_ext1_wakeup_status() : 0;
+  bool green_wake = (wake_pins & (1ULL << GREEN_BUTTON_PIN)) != 0;
+  bool left_wake = (wake_pins & (1ULL << LEFT_BUTTON_PIN)) != 0;
+  bool right_wake = (wake_pins & (1ULL << RIGHT_BUTTON_PIN)) != 0;
+
+  int location_index = loadLocationIndex();
+
+  if (wake_cause != ESP_SLEEP_WAKEUP_EXT1 && wake_cause != ESP_SLEEP_WAKEUP_TIMER) {
+    transport_mode = false;
+    transport_deadline = 0;
+    Serial.println("[Mode] Fresh start -> weather mode");
+  }
+
+  if (left_wake || right_wake) {
+    if (left_wake) {
+      location_index = (location_index + LOCATION_COUNT - 1) % LOCATION_COUNT;
+    } else {
+      location_index = (location_index + 1) % LOCATION_COUNT;
+    }
+    saveLocationIndex(location_index);
+    Serial.printf("[Location] %s button -> %s\n", left_wake ? "Left" : "Right", LOCATIONS[location_index]);
+  } else {
+    Serial.printf("[Location] Using %s\n", LOCATIONS[location_index]);
+  }
+
+  if (green_wake) {
     ensureTimeSynced();
     transport_mode = true;
     transport_deadline = time(nullptr) + 600;
     Serial.printf("[Mode] Green button press -> transport mode until epoch %lld\n",
                   (long long)transport_deadline);
-  } else if (transport_mode && wake_cause == ESP_SLEEP_WAKEUP_TIMER) {
+  } else if (transport_mode) {
     ensureTimeSynced();
     time_t now_epoch = time(nullptr);
     if (now_epoch >= transport_deadline) {
@@ -218,16 +267,17 @@ void setup() {
       Serial.printf("[Mode] Transport mode active (%ld s remaining)\n",
                     (long)(transport_deadline - now_epoch));
     }
-  } else {
-    transport_mode = false;
-    transport_deadline = 0;
-    Serial.println("[Mode] Fresh start -> weather mode");
+  }
+
+  if (!transport_mode) {
+    Serial.println("[Mode] Weather mode");
   }
 
   const char* dashboard_path = transport_mode ? TRANSPORT_PATH : WEATHER_PATH;
-  Serial.printf("[E1001 Gray4] Wake cause %d, fetching %s\n", (int)wake_cause, dashboard_path);
+  Serial.printf("[E1001 Gray4] Wake cause %d, fetching %s for %s\n",
+                (int)wake_cause, dashboard_path, LOCATIONS[location_index]);
 
-  if (fetchAndLoadImage(dashboard_path)) {
+  if (fetchAndLoadImage(dashboard_path, LOCATIONS[location_index])) {
     Serial.println("[E1001 Gray4] Rendering...");
     unsigned long render_start = millis();
     display.render();
