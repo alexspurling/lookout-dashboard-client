@@ -4,9 +4,10 @@
 #include <Adafruit_GFX.h>
 #include <Fonts/FreeMonoBold12pt7b.h>
 #include <Fonts/FreeMonoBold18pt7b.h>
-#include <Fonts/FreeSansBold9pt7b.h>
+#include <Fonts/FreeSansBold18pt7b.h>
 #include <esp_sleep.h>
 #include <time.h>
+#include <sys/time.h>
 #include <Preferences.h>
 #include <Wire.h>
 #include <SensirionI2cSht4x.h>
@@ -28,11 +29,14 @@ static const int BATTERY_ADC_PIN = 1;
 static const int BATTERY_ENABLE_PIN = 21;
 static const int I2C_SDA_PIN = 19;
 static const int I2C_SCL_PIN = 20;
-static const uint16_t PARTIAL_BOX_WIDTH = 100;
-static const uint16_t PARTIAL_BOX_HEIGHT = 30;
+static const uint16_t PARTIAL_BOX_WIDTH = 200;
+static const uint16_t PARTIAL_BOX_HEIGHT = 60;
 static const uint16_t PARTIAL_BOX_X = (EPaperGray4::WIDTH - PARTIAL_BOX_WIDTH) / 2;
 static const uint16_t PARTIAL_BOX_Y = (EPaperGray4::HEIGHT - PARTIAL_BOX_HEIGHT) / 2;
 static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::HEIGHT / 2;
+// The clock on my device seems to run slightly fast. This results in a drift of about 15 seconds per hour
+// We sleep by this amount more to more accurately wake at the correct scheduled time.
+static const double FAST_CLOCK_CORRECTION_FACTOR = 1.004350;
 
 EPaperGray4 display;
 WiFiManager wifiManager;
@@ -50,6 +54,13 @@ SensorReadings readings = {0.0f, 0.0f, 0.0f, false};
 // after the last green button press; otherwise weather mode is used.
 RTC_DATA_ATTR bool transport_mode = false;
 RTC_DATA_ATTR time_t transport_deadline = 0;
+
+// Any epoch after Nov 2023 means the clock has been set (unset time is 0 or 1970).
+static const time_t MIN_VALID_EPOCH = 1700000000;
+
+bool isValidTime(time_t epoch) {
+  return epoch > MIN_VALID_EPOCH;
+}
 
 void drawCenteredText(Adafruit_GFX& g, const char* text, int16_t y, const GFXfont* font) {
   g.setFont(font);
@@ -165,6 +176,70 @@ void readSensors() {
                 readings.battery_percent, voltage, readings.temperature_c, readings.humidity_pct);
 }
 
+// Parse the HTTP Date header (e.g. "Sat, 19 Dec 2026 21:32:37 GMT") and set
+// the system clock from it.
+bool updateTimeFromHttpDate(const String& dateHeader) {
+  if (dateHeader.length() == 0) return false;
+  const char* p = strchr(dateHeader.c_str(), ',');
+  if (p) {
+    p++;
+    while (*p == ' ') p++;
+  } else {
+    p = dateHeader.c_str();
+  }
+
+  int day, year, hour, minute, second;
+  char month[4] = {0};
+  if (sscanf(p, "%d %3s %d %d:%d:%d", &day, month, &year, &hour, &minute, &second) != 6) {
+    Serial.printf("[Time] Could not parse Date header: %s\n", dateHeader.c_str());
+    return false;
+  }
+
+  static const char* MONTHS[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  int month_index = -1;
+  for (int i = 0; i < 12; i++) {
+    if (strncmp(month, MONTHS[i], 3) == 0) {
+      month_index = i;
+      break;
+    }
+  }
+  if (month_index < 0) return false;
+
+  struct tm tm = {};
+  tm.tm_mday = day;
+  tm.tm_mon = month_index;
+  tm.tm_year = year - 1900;
+  tm.tm_hour = hour;
+  tm.tm_min = minute;
+  tm.tm_sec = second;
+
+  setenv("TZ", "UTC0", 1);
+  tzset();
+  time_t epoch = mktime(&tm);
+  if (!isValidTime(epoch)) return false;
+
+  struct timeval old_tv;
+  gettimeofday(&old_tv, nullptr);
+  bool had_valid_time = isValidTime(old_tv.tv_sec);
+  long long new_ms = (long long)epoch * 1000LL;
+  long long old_ms = (long long)old_tv.tv_sec * 1000LL + old_tv.tv_usec / 1000;
+  long long drift_ms = had_valid_time ? (new_ms - old_ms) : 0;
+
+  struct timeval tv;
+  tv.tv_sec = epoch;
+  tv.tv_usec = 0;
+  settimeofday(&tv, nullptr);
+  if (had_valid_time) {
+    Serial.printf("[Time] Set from HTTP Date: %s (epoch %lld, drift %+.3f s)\n",
+                  dateHeader.c_str(), (long long)epoch, drift_ms / 1000.0);
+  } else {
+    Serial.printf("[Time] Set from HTTP Date: %s (epoch %lld, no previous time)\n",
+                  dateHeader.c_str(), (long long)epoch);
+  }
+  return true;
+}
+
 bool fetchAndLoadImage(const char* path, const char* location) {
   char url[192];
   int n = snprintf(url, sizeof(url), "%s%s?location=%s&battery=%.1f",
@@ -182,6 +257,8 @@ bool fetchAndLoadImage(const char* path, const char* location) {
     return false;
   }
   http.setInsecure(); // skip TLS certificate validation for faster requests
+  static const char* header_keys[] = {"Date"};
+  http.collectHeaders(header_keys, 1);
   http.addHeader("Accept", "application/octet-stream");
 
   int code = http.GET();
@@ -194,6 +271,7 @@ bool fetchAndLoadImage(const char* path, const char* location) {
     return false;
   }
   Serial.printf("[HTTP] GET response %d in %lu ms\n", code, get_ms);
+  updateTimeFromHttpDate(http.header("Date"));
 
   int size = http.getSize();
   if (size >= 0 && uint32_t(size) != IMAGE_BYTES) {
@@ -239,23 +317,6 @@ bool fetchAndLoadImage(const char* path, const char* location) {
   return true;
 }
 
-bool ensureTimeSynced() {
-  if (time(nullptr) > 1700000000) {
-    return true;
-  }
-  Serial.println("[Time] Syncing via NTP...");
-  unsigned long start = millis();
-  configTime(0, 0, "pool.ntp.org", "time.google.com");
-  while (time(nullptr) < 1700000000 && millis() - start < 10000) {
-    delay(100);
-  }
-  time_t now = time(nullptr);
-  bool ok = now > 1700000000;
-  Serial.printf("[Time] NTP sync %s in %lu ms, epoch=%lld\n",
-                ok ? "ok" : "failed", millis() - start, (long long)now);
-  return ok;
-}
-
 void deepSleepFor(uint64_t seconds) {
   if (seconds == 0) seconds = 1;
   Serial.printf("[E1001 Gray4] Deep sleeping for %llu s...\n",
@@ -271,17 +332,16 @@ void deepSleepFor(uint64_t seconds) {
 }
 
 void sleepUntilNextHour() {
-  if (!ensureTimeSynced()) {
-    Serial.println("[Time] No valid time, sleeping 60s");
+  if (!isValidTime(time(nullptr))) {
+    Serial.println("[Time] No valid time from HTTP Date, sleeping 60s");
     deepSleepFor(60);
     return;
   }
   time_t now = time(nullptr);
-  // Add 20s so the wake-up lands safely after the hour boundary rather than
-  // just before it due to timer/NTP drift.
-  uint64_t seconds = 3600 - (uint64_t)(now % 3600) + 20;
-  Serial.printf("[Time] Sleeping until next hour: %llu s\n", (unsigned long long)seconds);
-  deepSleepFor(seconds);
+  uint64_t remaining_seconds = 600ULL - (uint64_t)(now % 600);
+  uint64_t seconds_to_sleep = (uint64_t)llround(remaining_seconds * FAST_CLOCK_CORRECTION_FACTOR);
+  Serial.printf("[Time] Sleeping until next ten-minute mark: %llu s\n", (unsigned long long)seconds_to_sleep);
+  deepSleepFor(seconds_to_sleep);
 }
 
 void setup() {
@@ -309,7 +369,7 @@ void setup() {
     EPaperTextCanvas canvas(display);
     canvas.setTextColor(0); // black
     canvas.setTextWrap(false);
-    canvas.setFont(&FreeSansBold9pt7b);
+    canvas.setFont(&FreeSansBold18pt7b);
     const char* msg = "Loading...";
     int16_t bx, by;
     uint16_t bw, bh;
@@ -353,20 +413,18 @@ void setup() {
   }
 
   if (green_wake) {
-    ensureTimeSynced();
     transport_mode = true;
-    transport_deadline = time(nullptr) + 600;
-    Serial.printf("[Mode] Green button press -> transport mode until epoch %lld\n",
-                  (long long)transport_deadline);
+    Serial.println("[Mode] Green button press -> transport mode");
   } else if (transport_mode) {
-    ensureTimeSynced();
     time_t now_epoch = time(nullptr);
-    if (now_epoch >= transport_deadline) {
-      transport_mode = false;
-      Serial.println("[Mode] Transport mode expired -> weather mode");
-    } else {
-      Serial.printf("[Mode] Transport mode active (%ld s remaining)\n",
-                    (long)(transport_deadline - now_epoch));
+    if (isValidTime(now_epoch)) {
+      if (now_epoch >= transport_deadline) {
+        transport_mode = false;
+        Serial.println("[Mode] Transport mode expired -> weather mode");
+      } else {
+        Serial.printf("[Mode] Transport mode active (%ld s remaining)\n",
+                      (long)(transport_deadline - now_epoch));
+      }
     }
   }
 
@@ -378,9 +436,13 @@ void setup() {
   Serial.printf("[E1001 Gray4] Wake cause %d, fetching %s for %s\n",
                 (int)wake_cause, dashboard_path, LOCATIONS[location_index]);
 
-  if (fetchAndLoadImage(dashboard_path, LOCATIONS[location_index])) {
-    // Sync time while WiFi is still up so the sleep-until-next-hour calculation works.
-    ensureTimeSynced();
+  bool fetched = fetchAndLoadImage(dashboard_path, LOCATIONS[location_index]);
+  if (green_wake) {
+    transport_deadline = time(nullptr) + 600;
+    Serial.printf("[Mode] Green button press -> transport mode until epoch %lld\n",
+                  (long long)transport_deadline);
+  }
+  if (fetched) {
     disconnectWiFi();
     Serial.println("[E1001 Gray4] Rendering...");
     unsigned long render_start = millis();
