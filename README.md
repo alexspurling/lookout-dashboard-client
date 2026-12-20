@@ -1,12 +1,21 @@
 # Lookout Dashboard Client
 
-ESP32-S3 firmware for the reTerminal E1001 7.5" 4-level grayscale e-paper
-display. It connects to Wi-Fi, downloads a rendered dashboard image from the
-Lookout dashboard server, displays it, and deep-sleeps between refreshes.
+ESP32-S3 firmware for the Seeed Studio reTerminal E1001 7.5" ePaper display. 
+It connects to Wi-Fi, downloads a rendered dashboard image from the [Lookout Dashboard Server](https://github.com/alexspurling/lookout-dashboard), 
+displays it, and then goes into deep sleep. It has two modes: weather and
+transport mode. Weather is the default mode which updates every hour. To enter
+transport mode, the user presses the green button on the top of the device
+where it will display information about nearby transport options refreshing
+every minute for 10 minutes before reverting back to showing the weather.
+
+I'm not yet sure about how long the battery lasts. I may update this README
+when I can report more.
+
+![Lookout Dashboard client showing local weather information on the reTerminal E1001](dashboard_photo.jpg)
 
 ## Requirements
 
-- reTerminal E1001 (800x480 UC8179 e-paper display)
+- Seeed Studio reTerminal E1001 (800x480 UC8179 e-paper display)
 - Arduino CLI with the `esp32:esp32` core installed
 - Arduino libraries:
   - `WiFiManager`
