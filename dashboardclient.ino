@@ -29,6 +29,8 @@ static const int BATTERY_ADC_PIN = 1;
 static const int BATTERY_ENABLE_PIN = 21;
 static const int I2C_SDA_PIN = 19;
 static const int I2C_SCL_PIN = 20;
+static const float BATTERY_LOW_VOLTAGE = 3.0f;
+static const float BATTERY_HIGH_VOLTAGE = 4.1f;
 static const uint16_t PARTIAL_BOX_WIDTH = 200;
 static const uint16_t PARTIAL_BOX_HEIGHT = 60;
 static const uint16_t PARTIAL_BOX_X = (EPaperGray4::WIDTH - PARTIAL_BOX_WIDTH) / 2;
@@ -155,7 +157,8 @@ void readSensors() {
   digitalWrite(BATTERY_ENABLE_PIN, LOW);
 
   float voltage = (adc / 8.0f) * 2.0f / 1000.0f;
-  float level = 100.0f * (voltage - 3.0f) / (4.2f - 3.0f);
+  float level = 100.0f * (voltage - BATTERY_LOW_VOLTAGE) /
+                (BATTERY_HIGH_VOLTAGE - BATTERY_LOW_VOLTAGE);
   if (level < 0.0f) level = 0.0f;
   if (level > 100.0f) level = 100.0f;
   readings.battery_percent = level;
