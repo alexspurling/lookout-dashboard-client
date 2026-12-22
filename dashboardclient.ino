@@ -74,7 +74,7 @@ void drawCenteredText(Adafruit_GFX& g, const char* text, int16_t y, const GFXfon
 }
 
 void showPortalMessage() {
-  Serial.println("[E1001 Gray4] Showing WiFi portal message on display");
+  Serial.println("Showing WiFi portal message on display");
   display.fill(EPaperGray4::WHITE);
 
   EPaperTextCanvas canvas(display);
@@ -85,12 +85,12 @@ void showPortalMessage() {
 
   unsigned long render_start = millis();
   display.render();
-  Serial.printf("[E1001 Gray4] Portal message rendered in %lu ms\n", millis() - render_start);
+  Serial.printf("Portal message rendered in %lu ms\n", millis() - render_start);
   display.sleep();
 }
 
 void onPortalStart(WiFiManager* wm) {
-  Serial.printf("[WiFi] Config portal started: connect to WiFi '%s' and open http://192.168.4.1\n",
+  Serial.printf("WiFi config portal started: connect to '%s' and open http://192.168.4.1\n",
                 wm->getConfigPortalSSID().c_str());
   showPortalMessage();
 }
@@ -101,13 +101,13 @@ bool connectWiFi() {
   wifiManager.setConfigPortalTimeout(180);
   wifiManager.setAPCallback(onPortalStart);
 
-  Serial.println("[WiFi] Connecting (config portal if no saved network)...");
+  Serial.println("Connecting to WiFi (starting config portal if no saved network)...");
   if (!wifiManager.autoConnect(PORTAL_AP_NAME)) {
-    Serial.println("[WiFi] Connection/portal timed out");
+    Serial.println("WiFi connection/portal timed out");
     return false;
   }
 
-  Serial.print("[WiFi] Connected, IP: ");
+  Serial.print("Connected to WiFi, IP: ");
   Serial.println(WiFi.localIP());
   return true;
 }
@@ -133,7 +133,7 @@ void saveLocationIndex(int index) {
 void disconnectWiFi() {
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
-  Serial.println("[WiFi] Disconnected");
+  Serial.println("WiFi disconnected");
 }
 
 void initSensors() {
@@ -172,10 +172,10 @@ void readSensors() {
     readings.environment_valid = true;
   } else {
     readings.environment_valid = false;
-    Serial.printf("[Sensors] SHT4x error: %d\n", error);
+    Serial.printf("Reading SHT4x failed with error %d\n", error);
   }
 
-  Serial.printf("[Sensors] battery=%.1f%% (%.2fV) temp=%.1fC humidity=%.1f%%\n",
+  Serial.printf("Battery %.1f%% (%.2fV), temperature %.1fC, humidity %.1f%%\n",
                 readings.battery_percent, voltage, readings.temperature_c, readings.humidity_pct);
 }
 
@@ -194,7 +194,7 @@ bool updateTimeFromHttpDate(const String& dateHeader) {
   int day, year, hour, minute, second;
   char month[4] = {0};
   if (sscanf(p, "%d %3s %d %d:%d:%d", &day, month, &year, &hour, &minute, &second) != 6) {
-    Serial.printf("[Time] Could not parse Date header: %s\n", dateHeader.c_str());
+    Serial.printf("Could not parse HTTP Date header: %s\n", dateHeader.c_str());
     return false;
   }
 
@@ -234,10 +234,10 @@ bool updateTimeFromHttpDate(const String& dateHeader) {
   tv.tv_usec = 0;
   settimeofday(&tv, nullptr);
   if (had_valid_time) {
-    Serial.printf("[Time] Set from HTTP Date: %s (epoch %lld, drift %+.3f s)\n",
+    Serial.printf("Time set from HTTP Date: %s (epoch %lld, drift %+.3f s)\n",
                   dateHeader.c_str(), (long long)epoch, drift_ms / 1000.0);
   } else {
-    Serial.printf("[Time] Set from HTTP Date: %s (epoch %lld, no previous time)\n",
+    Serial.printf("Time set from HTTP Date: %s (epoch %lld, no previous time)\n",
                   dateHeader.c_str(), (long long)epoch);
   }
   return true;
@@ -251,12 +251,12 @@ bool fetchAndLoadImage(const char* path, const char* location) {
     snprintf(url + n, sizeof(url) - n, "&temp=%.1f&humidity=%.1f",
              readings.temperature_c, readings.humidity_pct);
   }
-  Serial.printf("[HTTP] GET %s\n", url);
+  Serial.printf("HTTP GET %s\n", url);
   unsigned long request_start = millis();
 
   HTTPClient http;
   if (!http.begin(url)) {
-    Serial.println("[HTTP] begin failed");
+    Serial.println("Failed to start HTTP request");
     return false;
   }
   http.setInsecure(); // skip TLS certificate validation for faster requests
@@ -267,18 +267,18 @@ bool fetchAndLoadImage(const char* path, const char* location) {
   int code = http.GET();
   unsigned long get_ms = millis() - request_start;
   if (code != HTTP_CODE_OK) {
-    Serial.printf("[HTTP] GET failed: %d (%s) after %lu ms WiFi.status=%d IP=%s RSSI=%d\n",
+    Serial.printf("HTTP GET failed: %d (%s) after %lu ms WiFi.status=%d IP=%s RSSI=%d\n",
                   code, HTTPClient::errorToString(code).c_str(), get_ms, WiFi.status(),
                   WiFi.localIP().toString().c_str(), WiFi.RSSI());
     http.end();
     return false;
   }
-  Serial.printf("[HTTP] GET response %d in %lu ms\n", code, get_ms);
+  Serial.printf("HTTP GET returned %d in %lu ms\n", code, get_ms);
   updateTimeFromHttpDate(http.header("Date"));
 
   int size = http.getSize();
   if (size >= 0 && uint32_t(size) != IMAGE_BYTES) {
-    Serial.printf("[HTTP] Unexpected content length: %d (expected %u)\n", size, IMAGE_BYTES);
+    Serial.printf("Unexpected HTTP content length: %d (expected %u)\n", size, IMAGE_BYTES);
     http.end();
     return false;
   }
@@ -313,16 +313,16 @@ bool fetchAndLoadImage(const char* path, const char* location) {
   unsigned long total_ms = millis() - request_start;
 
   if (bytesRead != IMAGE_BYTES) {
-    Serial.printf("[HTTP] Short read: %u/%u bytes in %lu ms\n", bytesRead, IMAGE_BYTES, total_ms);
+    Serial.printf("HTTP short read: %u/%u bytes in %lu ms\n", bytesRead, IMAGE_BYTES, total_ms);
     return false;
   }
-  Serial.printf("[HTTP] Loaded %u bytes in %lu ms\n", bytesRead, total_ms);
+  Serial.printf("HTTP loaded %u bytes in %lu ms\n", bytesRead, total_ms);
   return true;
 }
 
 void deepSleepFor(uint64_t seconds) {
   if (seconds == 0) seconds = 1;
-  Serial.printf("[E1001 Gray4] Deep sleeping for %llu s...\n",
+  Serial.printf("Deep sleeping for %llu s...\n",
                 (unsigned long long)seconds);
   Serial.flush();
   pinMode(GREEN_BUTTON_PIN, INPUT_PULLUP);
@@ -336,24 +336,24 @@ void deepSleepFor(uint64_t seconds) {
 
 void sleepUntilNextHour() {
   if (!isValidTime(time(nullptr))) {
-    Serial.println("[Time] No valid time from HTTP Date, sleeping 60s");
+    Serial.println("No valid time from HTTP Date, sleeping 60s");
     deepSleepFor(60);
     return;
   }
   time_t now = time(nullptr);
   uint64_t remaining_seconds = 600ULL - (uint64_t)(now % 600);
   uint64_t seconds_to_sleep = (uint64_t)llround(remaining_seconds * FAST_CLOCK_CORRECTION_FACTOR);
-  Serial.printf("[Time] Sleeping until next ten-minute mark: %llu s\n", (unsigned long long)seconds_to_sleep);
+  Serial.printf("Sleeping until next ten-minute mark: %llu s\n", (unsigned long long)seconds_to_sleep);
   deepSleepFor(seconds_to_sleep);
 }
 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("[E1001 Gray4] Starting...");
+  Serial.println("Starting...");
 
   if (!display.begin()) {
-    Serial.println("[E1001 Gray4] FATAL: display init failed");
+    Serial.println("FATAL: display init failed");
     while (true) delay(1000);
   }
 
@@ -368,7 +368,7 @@ void setup() {
 
   // Immediate visual feedback for button wakes, before WiFi.
   if (left_wake || right_wake || green_wake) {
-    Serial.println("[E1001 Gray4] Button wake: partial Loading... box before WiFi");
+    Serial.println("Button wake: rendering partial Loading... box before WiFi");
     EPaperTextCanvas canvas(display);
     canvas.setTextColor(0); // black
     canvas.setTextWrap(false);
@@ -385,14 +385,14 @@ void setup() {
     unsigned long partial_start = millis();
     display.renderPartialRect(PARTIAL_BOX_X, PARTIAL_BOX_Y,
                               PARTIAL_BOX_WIDTH, PARTIAL_BOX_HEIGHT);
-    Serial.printf("[E1001 Gray4] Partial Loading... box rendered in %lu ms\n", millis() - partial_start);
+    Serial.printf("Partial Loading... box rendered in %lu ms\n", millis() - partial_start);
   }
 
   if (!connectWiFi()) {
-    Serial.println("[WiFi] Not connected - skipping fetch");
+    Serial.println("WiFi not connected - skipping fetch");
     deepSleepFor(60);
   }
-  Serial.printf("[WiFi] status=%d IP=%s RSSI=%d\n",
+  Serial.printf("WiFi status=%d IP=%s RSSI=%d\n",
                 WiFi.status(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
 
   int location_index = loadLocationIndex();
@@ -400,7 +400,7 @@ void setup() {
   if (wake_cause != ESP_SLEEP_WAKEUP_EXT1 && wake_cause != ESP_SLEEP_WAKEUP_TIMER) {
     transport_mode = false;
     transport_deadline = 0;
-    Serial.println("[Mode] Fresh start -> weather mode");
+    Serial.println("Fresh start -> weather mode");
   }
 
   if (left_wake || right_wake) {
@@ -410,52 +410,52 @@ void setup() {
       location_index = (location_index + 1) % LOCATION_COUNT;
     }
     saveLocationIndex(location_index);
-    Serial.printf("[Location] %s button -> %s\n", left_wake ? "Left" : "Right", LOCATIONS[location_index]);
+    Serial.printf("Location changed by %s button to %s\n", left_wake ? "left" : "right", LOCATIONS[location_index]);
   } else {
-    Serial.printf("[Location] Using %s\n", LOCATIONS[location_index]);
+    Serial.printf("Setting location to %s\n", LOCATIONS[location_index]);
   }
 
   if (green_wake) {
     transport_mode = true;
-    Serial.println("[Mode] Green button press -> transport mode");
+    Serial.println("Green button pressed -> transport mode");
   } else if (transport_mode) {
     time_t now_epoch = time(nullptr);
     if (isValidTime(now_epoch)) {
       if (now_epoch >= transport_deadline) {
         transport_mode = false;
-        Serial.println("[Mode] Transport mode expired -> weather mode");
+        Serial.println("Transport mode expired -> weather mode");
       } else {
-        Serial.printf("[Mode] Transport mode active (%ld s remaining)\n",
+        Serial.printf("Transport mode active (%ld s remaining)\n",
                       (long)(transport_deadline - now_epoch));
       }
     }
   }
 
   if (!transport_mode) {
-    Serial.println("[Mode] Weather mode");
+    Serial.println("Weather mode");
   }
 
   const char* dashboard_path = transport_mode ? TRANSPORT_PATH : WEATHER_PATH;
-  Serial.printf("[E1001 Gray4] Wake cause %d, fetching %s for %s\n",
+  Serial.printf("Wake cause %d, fetching %s for %s\n",
                 (int)wake_cause, dashboard_path, LOCATIONS[location_index]);
 
   bool fetched = fetchAndLoadImage(dashboard_path, LOCATIONS[location_index]);
   if (green_wake) {
     transport_deadline = time(nullptr) + 600;
-    Serial.printf("[Mode] Green button press -> transport mode until epoch %lld\n",
+    Serial.printf("Green button pressed -> transport mode until epoch %lld\n",
                   (long long)transport_deadline);
   }
   if (fetched) {
     disconnectWiFi();
-    Serial.println("[E1001 Gray4] Rendering...");
+    Serial.println("Rendering display...");
     unsigned long render_start = millis();
     display.render();
-    Serial.printf("[E1001 Gray4] Rendered in %lu ms\n", millis() - render_start);
+    Serial.printf("Display rendered in %lu ms\n", millis() - render_start);
     display.sleep();
-    Serial.println("[E1001 Gray4] Done.");
+    Serial.println("Done.");
   } else {
     disconnectWiFi();
-    Serial.println("[E1001 Gray4] Failed to fetch image");
+    Serial.println("Failed to fetch image");
   }
 
   if (transport_mode) {
@@ -465,7 +465,7 @@ void setup() {
       uint64_t sleep_seconds = remaining < 60 ? (uint64_t)remaining : 60ULL;
       deepSleepFor(sleep_seconds);
     } else {
-      Serial.println("[Mode] Transport deadline reached during render -> weather mode");
+      Serial.println("Transport deadline reached during render -> weather mode");
       sleepUntilNextHour();
     }
   } else {
