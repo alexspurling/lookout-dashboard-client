@@ -12,6 +12,7 @@
 #include <Wire.h>
 #include <SensirionI2cSht4x.h>
 #include "epaper_gray4.h"
+#include "gift_image.h"
 
 // Supported locations, cycled by the left/right buttons
 static const char* LOCATIONS[] = {"clapton", "palmersgreen", "berkhamsted"};
@@ -36,6 +37,7 @@ static const uint16_t PARTIAL_BOX_HEIGHT = 60;
 static const uint16_t PARTIAL_BOX_X = (EPaperGray4::WIDTH - PARTIAL_BOX_WIDTH) / 2;
 static const uint16_t PARTIAL_BOX_Y = (EPaperGray4::HEIGHT - PARTIAL_BOX_HEIGHT) / 2;
 static const uint32_t IMAGE_BYTES = uint32_t(EPaperGray4::WIDTH) * EPaperGray4::HEIGHT / 2;
+static const uint64_t GIFT_HOLD_SECONDS = 24ULL * 60 * 60;
 // The clock on my device seems to run slightly fast. This results in a drift of about 15 seconds per hour
 // We sleep by this amount more to more accurately wake at the correct scheduled time.
 static const double FAST_CLOCK_CORRECTION_FACTOR = 1.004350;
@@ -56,6 +58,7 @@ SensorReadings readings = {0.0f, 0.0f, 0.0f, false};
 // after the last green button press; otherwise weather mode is used.
 RTC_DATA_ATTR bool transport_mode = false;
 RTC_DATA_ATTR time_t transport_deadline = 0;
+RTC_DATA_ATTR bool gift_hold_wake = false;
 
 // Any epoch after Nov 2023 means the clock has been set (unset time is 0 or 1970).
 static const time_t MIN_VALID_EPOCH = 1700000000;
@@ -320,6 +323,19 @@ bool fetchAndLoadImage(const char* path, const char* location) {
   return true;
 }
 
+void renderGiftImage() {
+  Serial.println("Rendering gift image");
+  for (uint32_t i = 0; i < IMAGE_BYTES; i++) {
+    uint8_t b = pgm_read_byte(&GIFT_IMAGE[i]);
+    uint32_t pixel = i * 2;
+    display.setPixel(pixel % EPaperGray4::WIDTH, pixel / EPaperGray4::WIDTH, b >> 4);
+    pixel++;
+    display.setPixel(pixel % EPaperGray4::WIDTH, pixel / EPaperGray4::WIDTH, b & 0x0F);
+  }
+  display.render();
+  display.sleep();
+}
+
 void deepSleepFor(uint64_t seconds) {
   if (seconds == 0) seconds = 1;
   Serial.printf("Deep sleeping for %llu s...\n",
@@ -357,14 +373,29 @@ void setup() {
     while (true) delay(1000);
   }
 
+  esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
+  if (wake_cause == ESP_SLEEP_WAKEUP_UNDEFINED) {
+    Serial.println("Power-on -> rendering gift image");
+    renderGiftImage();
+    transport_mode = false;
+    transport_deadline = 0;
+    gift_hold_wake = true;
+    Serial.println("Gift image shown; holding for 24 hours");
+    deepSleepFor(GIFT_HOLD_SECONDS);
+  }
+
   initSensors();
   readSensors();
 
-  esp_sleep_wakeup_cause_t wake_cause = esp_sleep_get_wakeup_cause();
   uint64_t wake_pins = (wake_cause == ESP_SLEEP_WAKEUP_EXT1) ? esp_sleep_get_ext1_wakeup_status() : 0;
   bool green_wake = (wake_pins & (1ULL << GREEN_BUTTON_PIN)) != 0;
   bool left_wake = (wake_pins & (1ULL << LEFT_BUTTON_PIN)) != 0;
   bool right_wake = (wake_pins & (1ULL << RIGHT_BUTTON_PIN)) != 0;
+  bool gift_wake = gift_hold_wake;
+  if (gift_wake) {
+    gift_hold_wake = false;
+    Serial.println("Waking from gift image");
+  }
 
   // Immediate visual feedback for button wakes, before WiFi.
   if (left_wake || right_wake || green_wake) {
@@ -415,9 +446,22 @@ void setup() {
     Serial.printf("Setting location to %s\n", LOCATIONS[location_index]);
   }
 
-  if (green_wake) {
-    transport_mode = true;
-    Serial.println("Green button pressed -> transport mode");
+  bool entered_transport_mode = false;
+
+  if (gift_wake) {
+    transport_mode = false;
+    transport_deadline = 0;
+    Serial.println("First wake after gift image -> weather mode");
+  } else if (green_wake) {
+    if (transport_mode) {
+      transport_mode = false;
+      transport_deadline = 0;
+      Serial.println("Green button pressed in transport mode -> weather mode");
+    } else {
+      transport_mode = true;
+      entered_transport_mode = true;
+      Serial.println("Green button pressed -> transport mode");
+    }
   } else if (transport_mode) {
     time_t now_epoch = time(nullptr);
     if (isValidTime(now_epoch)) {
@@ -440,7 +484,7 @@ void setup() {
                 (int)wake_cause, dashboard_path, LOCATIONS[location_index]);
 
   bool fetched = fetchAndLoadImage(dashboard_path, LOCATIONS[location_index]);
-  if (green_wake) {
+  if (entered_transport_mode) {
     transport_deadline = time(nullptr) + 600;
     Serial.printf("Green button pressed -> transport mode until epoch %lld\n",
                   (long long)transport_deadline);
